@@ -30,7 +30,6 @@ const sandbox = {
   module: { exports: {} },
   exports: {},
   console,
-  process: { env: {} },
   setTimeout,
   clearTimeout,
   setInterval,
@@ -39,7 +38,6 @@ const sandbox = {
   TextEncoder,
   URL,
   URLSearchParams,
-  Buffer,
   Uint8Array,
   ArrayBuffer,
   Date,
@@ -68,5 +66,11 @@ vm.createContext(sandbox);
 vm.runInContext(source, sandbox, { filename: "main.js" });
 
 assert.deepEqual([...new Set(loaded)], ["obsidian"], "only obsidian is required when the plugin loads");
+// Phones have neither Buffer nor process; the bundle must define them itself.
+assert.ok(sandbox.Buffer, "Buffer is defined for mobile");
+assert.ok(typeof sandbox.Buffer?.from === "function", "Buffer.from is available");
+assert.equal(typeof sandbox.process, "object", "process is defined for mobile");
+assert.equal(typeof sandbox.process?.env, "object", "process.env is available");
+assert.equal(sandbox.Buffer.from("abc", "utf8").toString("base64"), "YWJj", "Buffer round-trips text");
 assert.ok(sandbox.module.exports.default, "the bundle exports the plugin class");
 console.log(`ok   loader: requires ${loaded.join(", ")} only; default export present`);

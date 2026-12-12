@@ -1,3 +1,5 @@
+// Must be first: defines Buffer/process on phones before anything uses them.
+import "./platform/globals.ts";
 import { Platform, Plugin, debounce, requestUrl } from "obsidian";
 import type { PluginSettingTab } from "obsidian";
 import { DEFAULT_EXCLUDES, createExcludeMatcher, parseExcludeRules } from "./excludes.ts";

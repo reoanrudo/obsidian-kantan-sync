@@ -64,7 +64,9 @@ export default class KantanSyncPlugin extends Plugin {
 
     this.app.workspace.onLayoutReady(() => {
       if (Platform.isDesktop && this.config.serverEnabled) {
-        void this.ensureServer().catch(() => undefined);
+        void this.ensureServer().catch((error: unknown) => {
+          this.notify(`同期サーバーを再開できませんでした。${describeError(error)}`);
+        });
       }
       this.restartTimer();
       if (this.config.syncOnStartup && this.isConfigured()) {
@@ -75,7 +77,9 @@ export default class KantanSyncPlugin extends Plugin {
 
   override onunload(): void {
     this.stopTimer();
-    void this.stopServer();
+    // Closing the app must not be remembered as "the user turned the server off",
+    // otherwise the next start cannot bring it back automatically.
+    void this.shutdownServer();
     this.tab = null;
   }
 
@@ -253,14 +257,21 @@ export default class KantanSyncPlugin extends Plugin {
     }
   }
 
-  async stopServer(): Promise<void> {
+  /** Closes the socket without touching the saved setting. */
+  private async shutdownServer(): Promise<void> {
     if (!this.server) return;
     await this.server.stop();
     this.server = null;
+  }
+
+  /** The user's explicit stop: remembered, so it stays off after a restart. */
+  async stopServer(): Promise<void> {
+    const wasRunning = this.server !== null;
+    await this.shutdownServer();
     this.config.serverEnabled = false;
     await this.saveSettings();
     this.tab?.refreshStatus();
-    this.notify("同期サーバーを停止しました。");
+    if (wasRunning) this.notify("同期サーバーを停止しました。");
   }
 
   /** The http address other devices open to pair (its button opens Obsidian). */

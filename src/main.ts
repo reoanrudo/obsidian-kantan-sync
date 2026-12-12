@@ -1,4 +1,4 @@
-import { Plugin, debounce } from "obsidian";
+import { Platform, Plugin, debounce } from "obsidian";
 import type { PluginSettingTab } from "obsidian";
 import { DEFAULT_EXCLUDES, createExcludeMatcher, parseExcludeRules } from "./excludes.ts";
 import { createGitHttp } from "./git-http.ts";
@@ -15,6 +15,7 @@ import {
 } from "./sync.ts";
 import { DEFAULT_SETTINGS, PHASE_LABELS, isConfigured } from "./types.ts";
 import type { KantanSyncSettings, RemoteSettings, SyncPhase, VaultStorage } from "./types.ts";
+import type { VaultSyncServer } from "./platform/vault-server.ts";
 import { KantanSyncSettingTab } from "./ui/settings-tab.ts";
 
 const SETUP_VERSION = "1";
@@ -26,6 +27,9 @@ export default class KantanSyncPlugin extends Plugin {
   private timer: number | null = null;
   private running = false;
   private progressText = "";
+  private server: VaultSyncServer | null = null;
+  private serverPort = 0;
+  private lanList: string[] = [];
 
   override async onload(): Promise<void> {
     await this.loadSettings();
@@ -36,6 +40,14 @@ export default class KantanSyncPlugin extends Plugin {
     this.addCommand({ id: "sync", name: "今すぐ同期", callback: () => void this.sync(true) });
     this.addCommand({ id: "download", name: "この端末にダウンロード", callback: () => void this.sync(true, "download") });
     this.addCommand({ id: "upload", name: "この vault をアップロード", callback: () => void this.sync(true, "upload") });
+    if (Platform.isDesktop) {
+      this.addCommand({
+        id: "be-host",
+        name: "このパソコンを親機にする（同じ Wi-Fi の端末と同期）",
+        callback: () => void this.beHost(),
+      });
+      this.addCommand({ id: "server-stop", name: "同期サーバーを停止", callback: () => void this.stopServer() });
+    }
 
     this.registerObsidianProtocolHandler("kantan-sync", (params) => {
       const query = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
@@ -49,6 +61,9 @@ export default class KantanSyncPlugin extends Plugin {
     this.registerEvent(this.app.vault.on("delete", () => settle()));
 
     this.app.workspace.onLayoutReady(() => {
+      if (Platform.isDesktop && this.config.serverEnabled) {
+        void this.ensureServer().catch(() => undefined);
+      }
       this.restartTimer();
       if (this.config.syncOnStartup && this.isConfigured()) {
         void this.sync(false);
@@ -58,6 +73,7 @@ export default class KantanSyncPlugin extends Plugin {
 
   override onunload(): void {
     this.stopTimer();
+    void this.stopServer();
     this.tab = null;
   }
 
@@ -197,6 +213,100 @@ export default class KantanSyncPlugin extends Plugin {
   /** Hides the token when a link is written to the developer console. */
   private maskLink(link: string): string {
     return link.replace(/([?&]token=)[^&]*/i, "$1<hidden>").slice(0, 300);
+  }
+
+  /** True when this device can host the shared repository. */
+  canHost(): boolean {
+    return Platform.isDesktop;
+  }
+
+  serverStatus(): { running: boolean; url: string; code: string; lan: string[]; error: string } {
+    if (!this.server) return { running: false, url: "", code: this.config.serverCode, lan: [], error: "" };
+    const status = this.server.status();
+    return { running: status.running, url: status.url, code: status.code, lan: this.lanList, error: status.error };
+  }
+
+  /**
+   * Starts the built-in server, points this device at it, and syncs once. Other
+   * devices on the same network pair with the code and the printed address.
+   */
+  async beHost(): Promise<void> {
+    if (!this.canHost()) {
+      this.notify("親機にできるのはパソコン版の Obsidian です。");
+      return;
+    }
+    try {
+      const code = await this.ensureServer();
+      this.config.remoteUrl = `http://127.0.0.1:${this.serverPort}/repo.git`;
+      this.config.username = "sync";
+      this.config.token = code;
+      this.config.serverEnabled = true;
+      if (!this.config.deviceName) this.config.deviceName = this.defaultDeviceName();
+      await this.saveSettings();
+      this.tab?.refreshStatus();
+      this.notify(`このパソコンを親機にしました。他の端末はコード ${code} で接続できます。`);
+      await this.sync(true);
+    } catch (error) {
+      this.notify(`親機を開始できませんでした。${describeError(error)}`);
+    }
+  }
+
+  async stopServer(): Promise<void> {
+    if (!this.server) return;
+    await this.server.stop();
+    this.server = null;
+    this.config.serverEnabled = false;
+    await this.saveSettings();
+    this.tab?.refreshStatus();
+    this.notify("同期サーバーを停止しました。");
+  }
+
+  /** The http address other devices open to pair (its button opens Obsidian). */
+  pairPageUrl(): string {
+    const status = this.serverStatus();
+    if (!status.running || status.lan.length === 0) return "";
+    const address = status.lan[0] ?? "";
+    return `http://${address}:${this.serverPort}/pair?code=${encodeURIComponent(status.code)}&address=${encodeURIComponent(address)}`;
+  }
+
+  /** Starts the server if it is not running and returns the pairing code. */
+  async ensureServer(): Promise<string> {
+    if (!Platform.isDesktop) throw new Error("この端末ではサーバーを動かせません。");
+    if (!this.config.serverCode) {
+      const { makePairingCode } = await import("./platform/vault-server.ts");
+      this.config.serverCode = makePairingCode();
+      await this.saveSettings();
+    }
+    if (this.server) return this.config.serverCode;
+    const { VaultSyncServer, lanAddresses, serverRepoRoot } = await import("./platform/vault-server.ts");
+    const basePath = (this.app.vault.adapter as unknown as { getBasePath?: () => string }).getBasePath?.();
+    if (!basePath) throw new Error("vault の場所が分かりませんでした。");
+    this.server = new VaultSyncServer({
+      repoRoot: serverRepoRoot(basePath),
+      code: this.config.serverCode,
+      port: this.config.serverPort,
+      branch: this.config.branch || "main",
+    });
+    this.serverPort = await this.server.start();
+    this.lanList = lanAddresses();
+    this.tab?.refreshStatus();
+    return this.config.serverCode;
+  }
+
+  async regenerateCode(): Promise<string> {
+    const { makePairingCode } = await import("./platform/vault-server.ts");
+    this.config.serverCode = makePairingCode();
+    await this.saveSettings();
+    if (this.server) {
+      await this.server.stop();
+      this.server = null;
+      await this.ensureServer();
+      // This device's own remote uses the same code.
+      this.config.token = this.config.serverCode;
+      await this.saveSettings();
+    }
+    this.tab?.refreshStatus();
+    return this.config.serverCode;
   }
 
   private notify(message: string): void {

@@ -1,4 +1,5 @@
 import { Notice, Platform, PluginSettingTab, Setting } from "obsidian";
+import qrcode from "qrcode-generator";
 import type { App, Plugin } from "obsidian";
 import { DEFAULT_EXCLUDES } from "../excludes.ts";
 import type KantanSyncPlugin from "../main.ts";
@@ -22,6 +23,7 @@ export class KantanSyncSettingTab extends PluginSettingTab {
     this.autoSection(containerEl);
     this.authorSection(containerEl);
     this.excludeSection(containerEl);
+    this.hostSection(containerEl);
     if (Platform.isDesktop) this.handoverSection(containerEl);
   }
 
@@ -198,12 +200,73 @@ export class KantanSyncSettingTab extends PluginSettingTab {
       });
   }
 
+  private hostSection(containerEl: HTMLElement): void {
+    if (!this.plugin.canHost()) return;
+    this.section(containerEl, "このパソコンを親機にする（同じ Wi-Fi の端末と同期）");
+    const status = this.plugin.serverStatus();
+    new Setting(containerEl)
+      .setName(status.running ? "稼働中" : "停止中")
+      .setDesc(
+        status.running
+          ? `コード ${status.code}　／　他の端末は下のQRを読み取ってください。同じ Wi-Fi にいる必要があります。`
+          : "押すとサーバーが起動し、この vault をリポジトリに入れてから同期します。GitHub もトークンも要りません。",
+      )
+      .addButton((button) =>
+        button
+          .setButtonText(status.running ? "このパソコンを親機にする（再同期）" : "このパソコンを親機にする")
+          .setCta()
+          .onClick(async () => {
+            await this.plugin.beHost();
+            this.display();
+          }),
+      );
+
+    if (status.running && status.lan.length > 0) {
+      const url = this.plugin.pairPageUrl();
+      const qrHost = containerEl.createEl("div", { cls: "kantan-sync-qr kantan-sync-pairing" });
+      const qr = qrcode(0, "M");
+      qr.addData(url, "Byte");
+      qr.make();
+      qrHost.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+      const svg = qrHost.querySelector("svg");
+      if (svg) {
+        svg.setAttribute("width", "220");
+        svg.setAttribute("height", "220");
+      }
+      const share = new Setting(containerEl)
+        .setName("この端末のアドレス")
+        .setDesc(status.lan.join("、") + "（カメラで読めないときは、このアドレスを開いてください）")
+        .addButton((button) =>
+          button.setButtonText("アドレスをコピー").onClick(async () => {
+            await navigator.clipboard.writeText(url);
+            button.setButtonText("コピーしました");
+            window.setTimeout(() => button.setButtonText("アドレスをコピー"), 2000);
+          }),
+        );
+      void share;
+      new Setting(containerEl)
+        .setName("接続コードを作り直す")
+        .setDesc("古いコードを使えなくします。すでに繋いだ端末は、次回から繋ぎ直しが必要です。")
+        .addButton((button) =>
+          button.setButtonText("作り直す").onClick(async () => {
+            const code = await this.plugin.regenerateCode();
+            new Notice(`新しいコード: ${code}`);
+            this.display();
+          }),
+        );
+    }
+
+    if (status.error) {
+      new Setting(containerEl).setName("サーバーのエラー").setDesc(status.error);
+    }
+  }
+
   private handoverSection(containerEl: HTMLElement): void {
     this.section(containerEl, "スマホ・タブレットに設定を渡す");
     new Setting(containerEl)
       .setName("QRコードを表示")
       .setDesc(
-        "スマホやタブレットのカメラで読み取ると、Obsidian が開いて URL・ユーザー名・トークンが入力され、そのまま最初の同期が始まります。読み取りが済んだらこの画面を閉じてください。",
+        "GitHub などのリポジトリに繋ぐ場合の受け渡しです。スマホのカメラで読み取ると Obsidian が開きます（開かないときは下の貼り付け欄へ）。",
       )
       .addButton((button) =>
         button.setButtonText("QRコードを表示").onClick(() => new SetupQrModal(this.plugin).open()),

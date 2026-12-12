@@ -53,6 +53,10 @@ export interface KantanSyncSettings {
   syncOnStartup: boolean;
   /** Extra paths to keep out of sync, one per line. */
   extraExcludes: string;
+  /** Desktop only: run the built-in server other devices sync through. */
+  serverEnabled: boolean;
+  serverPort: number;
+  serverCode: string;
   lastSyncAt: number;
   lastSyncSummary: string;
   lastErrorAt: number;
@@ -70,6 +74,9 @@ export const DEFAULT_SETTINGS: KantanSyncSettings = {
   autoSyncMinutes: 5,
   syncOnStartup: true,
   extraExcludes: "",
+  serverEnabled: false,
+  serverPort: 8765,
+  serverCode: "",
   lastSyncAt: 0,
   lastSyncSummary: "",
   lastErrorAt: 0,

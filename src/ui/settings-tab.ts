@@ -6,6 +6,7 @@ import { SetupQrModal } from "./setup-qr-modal.ts";
 
 export class KantanSyncSettingTab extends PluginSettingTab {
   private readonly plugin: KantanSyncPlugin;
+  private linkDraft: { getValue(): string; setValue(value: string): void } | null = null;
 
   constructor(app: App, plugin: KantanSyncPlugin) {
     super(app, plugin as unknown as Plugin);
@@ -206,6 +207,24 @@ export class KantanSyncSettingTab extends PluginSettingTab {
       )
       .addButton((button) =>
         button.setButtonText("QRコードを表示").onClick(() => new SetupQrModal(this.plugin).open()),
+      );
+    new Setting(containerEl)
+      .setName("QRコードが効かないとき")
+      .setDesc(
+        "パソコンの「QRコードを表示」にあるリンクをコピーして、ここに貼り付けてください。メモや AirDrop でスマホに送っても同じです。カメラを使わずに設定できます。",
+      )
+      .addTextArea((text) => {
+        this.linkDraft = text;
+        text.inputEl.rows = 3;
+        text.inputEl.style.width = "100%";
+        text.setPlaceholder("obsidian://kantan-sync?url=...&token=...");
+      })
+      .addButton((button) =>
+        button.setButtonText("貼り付けた設定を使う").onClick(async () => {
+          const raw = this.linkDraft?.getValue() ?? "";
+          const ok = await this.plugin.applySetupLink(raw);
+          if (ok && this.linkDraft) this.linkDraft.setValue("");
+        }),
       );
   }
 

@@ -38,6 +38,10 @@ export class SetupQrModal extends Modal {
     });
     contentEl.createEl("div", { cls: "kantan-sync-uri", text: uri });
 
+    contentEl.createEl("p", {
+      text: "カメラで読み取れないときは、このリンクをコピーしてスマホに送り、スマホ側の「QRコードが効かないとき」に貼り付けてください。",
+    });
+
     const actions = contentEl.createEl("div", { cls: "kantan-sync-actions" });
     const copy = actions.createEl("button", { text: "リンクをコピー" });
     copy.addEventListener("click", async () => {

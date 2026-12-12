@@ -37,7 +37,10 @@ export default class KantanSyncPlugin extends Plugin {
     this.addCommand({ id: "download", name: "この端末にダウンロード", callback: () => void this.sync(true, "download") });
     this.addCommand({ id: "upload", name: "この vault をアップロード", callback: () => void this.sync(true, "upload") });
 
-    this.registerObsidianProtocolHandler("kantan-sync", (params) => void this.onSetupLink(params));
+    this.registerObsidianProtocolHandler("kantan-sync", (params) => {
+      const query = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
+      void this.applySetupLink(`obsidian://kantan-sync?${query.toString()}`);
+    });
 
     // A saved note counts as a change, so the next automatic sync waits a
     // quiet moment instead of catching the user mid-sentence.
@@ -137,25 +140,63 @@ export default class KantanSyncPlugin extends Plugin {
     return createRepoContext(storage, createGitHttp(requestUrlCaller), excludes);
   }
 
-  private async onSetupLink(params: Record<string, string>): Promise<void> {
-    if (params.v !== SETUP_VERSION) {
-      this.notify("設定リンクの形式が古いか新しすぎて、このプラグインでは読めません。");
-      return;
+  /**
+   * Applies a settings link (`obsidian://kantan-sync?...`) or the text pasted in
+   * the settings screen. Failures always say what arrived, because a link that
+   * silently does nothing is impossible to debug on a phone.
+   */
+  async applySetupLink(raw: string): Promise<boolean> {
+    const text = raw.trim();
+    if (text === "") {
+      this.notify("設定リンクが空です。");
+      return false;
     }
-    const url = (params.url ?? "").trim();
-    const token = (params.token ?? "").trim();
+    console.info("[かんたん同期] 設定リンクを受け取りました:", this.maskLink(text));
+    let pairs: Record<string, string> = {};
+    const question = text.indexOf("?");
+    if (question >= 0) {
+      const query = text.slice(question + 1);
+      try {
+        pairs = Object.fromEntries(new URLSearchParams(query).entries());
+      } catch {
+        this.notify("リンクを読み取れませんでした。もう一度コピーしてください。");
+        return false;
+      }
+    } else {
+      // Allow pasting four lines such as "url=..." from a note.
+      for (const line of text.split(/\r?\n/)) {
+        const at = line.indexOf("=");
+        if (at <= 0) continue;
+        pairs[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+      }
+    }
+    const received = Object.keys(pairs).join(", ") || "（なし）";
+    const url = (pairs.url ?? "").trim();
+    const token = (pairs.token ?? "").trim();
     if (url === "" || token === "") {
-      this.notify("設定リンクにリポジトリの URL かトークンが入っていません。");
-      return;
+      this.notify(`リンクに URL かトークンがありません（受け取った項目: ${received}）。`);
+      return false;
+    }
+    if (pairs.v && pairs.v !== SETUP_VERSION) {
+      this.notify(`リンクの版が違います（${pairs.v}）。読み取った項目: ${received}`);
+      return false;
     }
     this.config.remoteUrl = url;
-    this.config.branch = (params.branch ?? "").trim() || "main";
-    this.config.username = (params.user ?? "").trim();
+    this.config.branch = (pairs.branch ?? "").trim() || "main";
+    this.config.username = (pairs.user ?? "").trim();
     this.config.token = token;
     if (!this.config.deviceName) this.config.deviceName = this.defaultDeviceName();
     await this.saveSettings();
+    this.tab?.refreshStatus();
     this.restartTimer();
-    void this.sync(true);
+    this.notify("設定を読み取りました。同期を始めます…");
+    await this.sync(true);
+    return true;
+  }
+
+  /** Hides the token when a link is written to the developer console. */
+  private maskLink(link: string): string {
+    return link.replace(/([?&]token=)[^&]*/i, "$1<hidden>").slice(0, 300);
   }
 
   private notify(message: string): void {

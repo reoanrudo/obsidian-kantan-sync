@@ -96,9 +96,15 @@ export class KantanSyncSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           });
       });
-    new Setting(containerEl).addButton((button) =>
-      button.setButtonText("接続を確認").onClick(() => void this.plugin.testConnection()),
-    );
+    new Setting(containerEl)
+      .addButton((button) => button.setButtonText("接続を確認").onClick(() => void this.plugin.testConnection()))
+      .addButton((button) =>
+        button.setButtonText("接続を診断").onClick(async () => {
+          const report = await this.plugin.diagnose();
+          console.info("[かんたん同期] 診断:", report);
+          new Notice(report, 20000);
+        }),
+      );
   }
 
   private firstTimeSection(containerEl: HTMLElement): void {

@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, normalize } from "node:path";
 import { networkInterfaces } from "node:os";
 import { randomInt } from "node:crypto";
 import { Writable } from "node:stream";
+import qrcode from "qrcode-generator";
 
 /**
  * Desktop-only: serves one bare git repository over the local network so the
@@ -140,6 +141,16 @@ export class VaultSyncServer {
       return;
     }
 
+    if (path === "/qr") {
+      if (new URLSearchParams(query).get("code") !== this.code) {
+        response.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        response.end("コードが違います。");
+        return;
+      }
+      this.serveQrPage(response, query);
+      return;
+    }
+
     if (!this.authorized(request)) {
       response.writeHead(401, { "WWW-Authenticate": AUTH_REALM });
       response.end("Authentication required");
@@ -174,6 +185,36 @@ export class VaultSyncServer {
 
   private authorized(request: IncomingMessage): boolean {
     return request.headers.authorization === authHeader(this.code);
+  }
+
+  private pairUrlFor(address: string): string {
+    return `http://${address}:${this.port}/pair?code=${encodeURIComponent(this.code)}&address=${encodeURIComponent(address)}`;
+  }
+
+  /** A page showing the QR to scan with the other device's camera. */
+  private serveQrPage(response: ServerResponse, query: string): void {
+    const params = new URLSearchParams(query);
+    const address = params.get("address") ?? lanAddresses()[0] ?? "127.0.0.1";
+    const target = this.pairUrlFor(address);
+    const qr = qrcode(0, "M");
+    qr.addData(target, "Byte");
+    qr.make();
+    const svg = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
+    const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>かんたん同期 ペアリング</title>
+<style>body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:24px;text-align:center;background:#fff;color:#1c1c1c}
+h1{font-size:20px;margin:8px 0 4px}p{color:#555;margin:6px 0}.qr{display:inline-block;padding:12px;background:#fff;border-radius:12px}
+.code{font-size:30px;font-weight:700;letter-spacing:.2em;margin:10px 0}svg{width:300px;height:300px}</style>
+</head><body>
+<h1>スマホ・タブレットで読み取る</h1>
+<p>カメラでこのQRを読み取ると、ブラウザが開きます。そのページの「Obsidian で設定する」を押してください。</p>
+<div class="qr">${svg}</div>
+<div class="code">${this.code}</div>
+<p>同じ Wi-Fi に接続している必要があります。</p>
+<p style="font-size:13px;color:#888">${target.replace(/code=[^&]*/, "code=******")}</p>
+</body></html>`;
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(html);
   }
 
   private servePairPage(response: ServerResponse, query: string): void {

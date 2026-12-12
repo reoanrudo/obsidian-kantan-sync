@@ -1,4 +1,4 @@
-import { Platform, Plugin, debounce } from "obsidian";
+import { Platform, Plugin, debounce, requestUrl } from "obsidian";
 import type { PluginSettingTab } from "obsidian";
 import { DEFAULT_EXCLUDES, createExcludeMatcher, parseExcludeRules } from "./excludes.ts";
 import { createGitHttp } from "./git-http.ts";
@@ -375,6 +375,43 @@ export default class KantanSyncPlugin extends Plugin {
         this.tab?.refreshStatus();
       }
     })();
+  }
+
+  /**
+   * Checks the configured remote step by step and reports what actually came
+   * back. Phones can block plain http, which looks like a plain "cannot
+   * connect" without this.
+   */
+  async diagnose(): Promise<string> {
+    const remote = this.remote();
+    if (remote.url === "") return "リポジトリの URL が空です。";
+    const origin = (() => {
+      try {
+        return new URL(remote.url).origin;
+      } catch {
+        return "";
+      }
+    })();
+    if (origin === "") return `URL の形が正しくありません: ${remote.url}`;
+    const lines: string[] = [`URL: ${remote.url}`];
+    const probe = async (label: string, url: string, headers: Record<string, string> = {}) => {
+      try {
+        const res = await requestUrl({ url, method: "GET", headers, throw: false });
+        lines.push(`${label}: HTTP ${res.status}（${res.arrayBuffer.byteLength} バイト）`);
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        lines.push(`${label}: ${text.slice(0, 160)}`);
+      }
+    };
+    await probe("ルート", `${origin}/`);
+    const basic = "Basic " + btoa(`${remote.username || "sync"}:${remote.token}`);
+    await probe("git", `${remote.url.replace(/\/$/, "")}/info/refs?service=git-upload-pack`, {
+      Authorization: basic,
+    });
+    if (/CLEARTEXT|cleartext|App Transport Security|not permitted/i.test(lines.join(" "))) {
+      lines.push("→ この端末は http（暗号化なし）の通信を遮断しています。");
+    }
+    return lines.join("\n");
   }
 
   testConnection(): Promise<void> {

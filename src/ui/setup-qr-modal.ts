@@ -39,7 +39,7 @@ export class SetupQrModal extends Modal {
     contentEl.createEl("div", { cls: "kantan-sync-uri", text: uri });
 
     contentEl.createEl("p", {
-      text: "カメラで読み取れないときは、このリンクをコピーしてスマホに送り、スマホ側の「QRコードが効かないとき」に貼り付けてください。",
+      text: "スマホのカメラは obsidian:// のリンクを開けないことがあります（iPhone は画面上部に出るリンクをタップ、Android のカメラは開けないことが多い）。そのときは「貼り付け用テキストをコピー」を押し、AirDrop やメモでスマホへ送って、スマホ側の「QRコードが効かないとき」に貼り付けてください。",
     });
 
     const actions = contentEl.createEl("div", { cls: "kantan-sync-actions" });
@@ -53,6 +53,34 @@ export class SetupQrModal extends Modal {
       }
       window.setTimeout(() => copy.setText("リンクをコピー"), 2000);
     });
+    const copyText = actions.createEl("button", { text: "貼り付け用テキストをコピー" });
+    copyText.addEventListener("click", async () => {
+      // Four "key=value" lines: the phone's paste field reads this as well as the URI.
+      const lines = [
+        `url=${this.plugin.config.remoteUrl.trim()}`,
+        `branch=${this.plugin.config.branch.trim() || "main"}`,
+        `user=${this.plugin.config.username.trim()}`,
+        `token=${this.plugin.config.token.trim()}`,
+      ].join("\n");
+      try {
+        await navigator.clipboard.writeText(lines);
+        copyText.setText("コピーしました（AirDrop かメモでスマホへ）");
+      } catch {
+        copyText.setText("コピーできませんでした");
+      }
+      window.setTimeout(() => copyText.setText("貼り付け用テキストをコピー"), 3000);
+    });
+    const copyToken = actions.createEl("button", { text: "トークンだけコピー" });
+    copyToken.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(this.plugin.config.token.trim());
+        copyToken.setText("コピーしました");
+      } catch {
+        copyToken.setText("コピーできませんでした");
+      }
+      window.setTimeout(() => copyToken.setText("トークンだけコピー"), 2500);
+    });
+
     const close = actions.createEl("button", { text: "閉じる" });
     close.addClass("mod-cta");
     close.addEventListener("click", () => this.close());

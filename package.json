@@ -1,0 +1,23 @@
+{
+  "name": "obsidian-kantan-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "かんたん同期: リポジトリを仲介して、パソコン・スマホ・タブレットの Obsidian をボタン1つで同期するプラグイン",
+  "scripts": {
+    "build": "npm run typecheck && node esbuild.config.mjs production",
+    "typecheck": "tsc -noEmit -skipLibCheck",
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test && node esbuild.config.mjs production"
+  },
+  "dependencies": {
+    "isomorphic-git": "^1.45.7",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "typescript": "^7.0.2"
+  }
+}

@@ -32,6 +32,8 @@ export default class KantanSyncPlugin extends Plugin {
   private server: VaultSyncServer | null = null;
   private serverPort = 0;
   private lanList: string[] = [];
+  private nativeBinary: string | null = null;
+  private nativeChecked = false;
 
   override async onload(): Promise<void> {
     await this.loadSettings();
@@ -63,16 +65,21 @@ export default class KantanSyncPlugin extends Plugin {
     this.registerEvent(this.app.vault.on("delete", () => settle()));
 
     this.app.workspace.onLayoutReady(() => {
-      if (Platform.isDesktop && this.config.serverEnabled) {
-        void this.ensureServer().catch((error: unknown) => {
-          this.notify(`同期サーバーを再開できませんでした。${describeError(error)}`);
-        });
-      }
-      this.restartTimer();
-      if (this.config.syncOnStartup && this.isConfigured()) {
-        void this.sync(false);
-      }
+      void this.onReady();
     });
+  }
+
+  private async onReady(): Promise<void> {
+    await this.detectNative();
+    if (Platform.isDesktop && this.config.serverEnabled) {
+      void this.ensureServer().catch((error: unknown) => {
+        this.notify(`同期サーバーを再開できませんでした。${describeError(error)}`);
+      });
+    }
+    this.restartTimer();
+    if (this.config.syncOnStartup && this.readyForSync()) {
+      void this.sync(false);
+    }
   }
 
   override onunload(): void {
@@ -114,14 +121,14 @@ export default class KantanSyncPlugin extends Plugin {
     if (this.config.lastSyncAt) {
       return `${stamp(new Date(this.config.lastSyncAt))}　${this.config.lastSyncSummary || "同期済み"}`;
     }
-    if (!this.isConfigured()) return "未設定です。下の「リポジトリ」を入力してください。";
+    if (!this.readyForSync()) return "未設定です。下の「リポジトリ」を入力してください。";
     return "まだ同期していません。";
   }
 
   restartTimer(): void {
     this.stopTimer();
     const minutes = this.config.autoSyncMinutes;
-    if (minutes <= 0 || !this.isConfigured()) return;
+    if (minutes <= 0 || !this.readyForSync()) return;
     this.timer = window.setInterval(() => void this.sync(false), Math.max(minutes, 1) * 60_000);
   }
 
@@ -326,12 +333,12 @@ export default class KantanSyncPlugin extends Plugin {
     this.tab?.notify(message);
   }
 
-  private begin(): boolean {
+  private begin(native = false): boolean {
     if (this.running) {
       this.notify("同期はすでに動いています。終わるまでお待ちください。");
       return false;
     }
-    if (!this.isConfigured()) {
+    if (!native && !this.isConfigured()) {
       this.notify("先に設定画面でリポジトリの URL とトークンを入力してください。");
       this.openSettings();
       return false;
@@ -354,8 +361,18 @@ export default class KantanSyncPlugin extends Plugin {
    * history yet: "download" brings the repository's notes down before saving
    * local files, "upload" saves local files first.
    */
-  sync(manual: boolean, firstTime?: FirstTimeKind): Promise<void> {
-    if (!this.begin()) return Promise.resolve();
+  async sync(manual: boolean, firstTime?: FirstTimeKind): Promise<void> {
+    // Desktop: prefer the native Rust engine when the binary is installed.
+    // Phones (and desktops without the binary) keep using the JS implementation.
+    if (Platform.isDesktop) {
+      const binary = await this.detectNative();
+      if (binary) {
+        if (!this.begin(true)) return;
+        await this.syncNative(binary, manual);
+        return;
+      }
+    }
+    if (!this.begin()) return;
     const remote = this.remote();
     const ctx = this.context(new ObsidianVaultStorage(this.app.vault.adapter));
     const author = makeAuthor(remote, this.config.authorName, this.config.authorEmail);
@@ -388,6 +405,62 @@ export default class KantanSyncPlugin extends Plugin {
         this.tab?.refreshStatus();
       }
     })();
+  }
+
+  /** True when this device can sync: JS settings configured, or the Rust engine binary is present (desktop). */
+  private readyForSync(): boolean {
+    return this.isConfigured() || this.nativeBinary !== null;
+  }
+
+  /** Looks for the native Rust engine (`kantan-sync`). Desktop only; cached. */
+  private async detectNative(): Promise<string | null> {
+    if (!Platform.isDesktop) return null;
+    if (this.nativeChecked) return this.nativeBinary;
+    this.nativeChecked = true;
+    try {
+      const mod = await import("./native.ts");
+      this.nativeBinary = mod.findNativeBinary();
+    } catch {
+      this.nativeBinary = null;
+    }
+    return this.nativeBinary;
+  }
+
+  /**
+   * Runs the native Rust engine (kantan-sync CLI) on this desktop vault. It does
+   * commit / fetch / merge / push with the system git, so it needs no remote URL
+   * or token in the plugin settings — the vault's git config is used.
+   */
+  private async syncNative(binary: string, manual: boolean): Promise<void> {
+    const adapter = this.app.vault.adapter as unknown as { getBasePath?: () => string };
+    const basePath = adapter.getBasePath?.();
+    const deviceName = this.config.deviceName || this.defaultDeviceName();
+    try {
+      if (!basePath) throw new Error("vault の場所が分かりませんでした。");
+      this.progressText = "同期しています…（Rust エンジン）";
+      this.tab?.refreshStatus();
+      const { runNativeSync } = await import("./native.ts");
+      const result = await runNativeSync(binary, basePath, deviceName);
+      if (!result.ok) throw new Error(result.error || "同期できませんでした。");
+      const summary = result.summary || "変更なし";
+      this.config.lastSyncAt = Date.now();
+      this.config.lastSyncSummary = summary;
+      this.config.lastError = "";
+      this.config.lastErrorAt = 0;
+      await this.saveSettings();
+      if (manual) this.notify(`同期しました：${summary}`);
+    } catch (error) {
+      const message = describeError(error);
+      this.config.lastError = message;
+      this.config.lastErrorAt = Date.now();
+      await this.saveSettings();
+      this.notify(message);
+    } finally {
+      this.running = false;
+      this.progressText = "";
+      this.restartTimer();
+      this.tab?.refreshStatus();
+    }
   }
 
   /**

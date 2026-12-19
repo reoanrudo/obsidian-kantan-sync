@@ -1,7 +1,7 @@
 {
   "id": "kantan-sync",
   "name": "かんたん同期",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "minAppVersion": "1.5.0",
   "description": "パソコンを親機にして、同じ Wi-Fi のスマホ・タブレットと Obsidian をボタン1つで同期します（GitHub などのリポジトリにも繋げます）。",
   "author": "taguchireo",
